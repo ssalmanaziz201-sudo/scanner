@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pattern Scanner</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon.png"><meta name="theme-color" content="#0b0b0b">
+<style>
+:root{--bg:#f9f9f9;--card:#fff;--ink:#191919;--mut:#666;--grid:#e7e7e7;--axis:#c2c2c2;--pat:#257de0;--fib:#6a4ce2;--up:#006c10;--dn:#c22b2c}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b0b0b;--card:#191919;--ink:#efefef;--mut:#9c9c9c;--grid:#303030;--axis:#474747;--pat:#338ced;--fib:#9887ef;--up:#53c556;--dn:#eb6263}}
+:root[data-theme=dark]{--bg:#0b0b0b;--card:#191919;--ink:#efefef;--mut:#9c9c9c;--grid:#303030;--axis:#474747;--pat:#338ced;--fib:#9887ef;--up:#53c556;--dn:#eb6263}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:14px}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--axis);border-radius:8px;padding:7px 12px}
+button{cursor:pointer}button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+</style></head><body><main>
+<style>h1{font-size:20px;margin:0}p.sub{margin:2px 0 10px;color:var(--mut);font-size:13px}.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center}.sp{flex:1}#status{font-size:13px;color:var(--mut);min-height:19px}</style>
+<h1>Pattern Scanner</h1><p class="sub">Forex, gold, US stocks and index ETFs</p>
+<div class="row" id="tf"><button data-tf="1h" aria-pressed="true">1 hour</button><button data-tf="4h" aria-pressed="false">4 hours</button><span class="sp"></span><button id="scan">Refresh</button></div>
+<div class="row" id="filter"><button data-f="all" aria-pressed="true">All</button><button data-f="pattern" aria-pressed="false">Patterns</button><button data-f="breakout" aria-pressed="false">Breakouts</button><button data-f="level" aria-pressed="false">Levels</button><button data-f="fib" aria-pressed="false">Fibonacci</button></div>
+<div id="status" role="status">Loading…</div>
+<style>.card{background:var(--card);border:1px solid var(--grid);border-radius:12px;margin:8px 0;overflow:hidden}.hd{display:block;width:100%;text-align:left;border:0;border-radius:0;padding:11px 12px;background:none}.top{display:flex;justify-content:space-between;gap:8px}.sym{font-weight:700}.name{color:var(--mut);font-size:13px;margin-left:6px}.num{font-variant-numeric:tabular-nums}.tag{display:inline-block;border:1px solid var(--grid);border-radius:99px;padding:1px 9px;margin:6px 5px 0 0;font-size:13px}.bull b{color:var(--up)}.bear b{color:var(--dn)}.none{color:var(--mut);font-size:13px;margin-top:4px}.bd{padding:0 10px 12px}.sg{font-size:14px;margin:8px 2px}.sg small{color:var(--mut)}svg{display:block;width:100%;touch-action:pan-y}svg text{font-size:10px;fill:var(--mut)}.ro{font-size:12px;color:var(--mut);min-height:18px;font-variant-numeric:tabular-nums}.err{color:var(--dn);font-size:13px;margin-top:4px}.key{font-size:12px;color:var(--mut)}.rm{font-size:13px;padding:4px 10px;margin-top:6px}</style>
+<div id="list"></div>
+<style>.foot{font-size:12px;color:var(--mut);margin-top:14px}</style>
+<p class="foot">The cloud scanner checks once an hour on weekdays and sends new signals to your ntfy app. It can run late. Signals are not backtested and are not advice to trade. Stop is 1 ATR (average candle range) beyond the broken line; target is twice the risk.</p>
+</main><script>
+/* UI */
+const DEF=['XAU/USD','EUR/USD','GBP/USD','USD/JPY','AUD/USD','USD/CAD','USD/CHF','NZD/USD','EUR/JPY','GBP/JPY','EUR/GBP','AUD/JPY','EUR/AUD','AAPL','MSFT','NVDA','AMZN','GOOGL','META','TSLA','SPY','QQQ','DIA','IWM'];
+const NAMES={'XAU/USD':'Gold','SPY':'S&P 500 ETF','QQQ':'Nasdaq 100 ETF','DIA':'Dow ETF','IWM':'Russell 2000 ETF','AAPL':'Apple','NVDA':'Nvidia'};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const store={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let list=DEF,tf=store.get('tf','1h'),filter='all',open=null,generated=0;
+let data={};
+const errs={};
+const fmtFor=s=>v=>v.toFixed(/JPY/.test(s)?3:v<10?5:2);
+const MARK={bull:'▲',bear:'▼',neutral:'◆'};
+
+function result(s){const r=data[s]&&data[s][tf];return r&&r.bars.length?r:null}
+function render(){
+  const rows=list.map((s,i)=>{const r=result(s);const sig=r?r.signals.filter(x=>filter==='all'||x.type===filter):[];return{s,i,r,sig,score:sig.reduce((m,x)=>Math.max(m,x.score),0)}});
+  rows.sort((a,b)=>b.score-a.score||a.i-b.i);
+  $('list').innerHTML=rows.map(({s,r,sig})=>{const f=fmtFor(s);
+    return`<div class="card"><button class="hd" data-s="${esc(s)}" aria-expanded="${open===s}"><div class="top"><span><span class="sym">${esc(s)}</span><span class="name">${esc(NAMES[s]||'')}</span></span><span class="num">${r?f(r.bars[r.bars.length-1].c):'–'}</span></div>${
+      errs[s]?`<div class="err">${esc(errs[s])}</div>`:!r?'<div class="none">Not loaded</div>':sig.length?sig.map(x=>`<span class="tag ${x.bias}"><b>${MARK[x.bias]}</b> ${esc(x.name)}</span>`).join(''):`<div class="none">${esc(r.note||'No signal right now. Tap for the chart.')}</div>`}</button>${open===s?detail(s,r,sig):''}</div>`}).join('');
+  if(open)bindChart(open);
+}
+function detail(s,r,sig){
+  if(!r)return`<div class="bd"></div>`;
+  const f=fmtFor(s),bars=r.bars,n=bars.length,from=Math.max(0,n-90),W=Math.max(300,Math.min(690,document.querySelector('main').clientWidth-50)),H=300,R=62,m=n-from;
+  const v=bars.slice(from);let lo=Math.min(...v.map(x=>x.l)),hi=Math.max(...v.map(x=>x.h));const pad=(hi-lo)*.06;lo-=pad;hi+=pad;
+  const X=i=>(i-from+.5)*(W-R)/m,Y=p=>H-14-(p-lo)/(hi-lo)*(H-22);
+  let g='';const labels=[];
+  const lab=(y,t,c)=>{if(y<8||y>H-14)return;if(labels.some(z=>Math.abs(z-y)<11))return;labels.push(y);g+=`<text x="${W-R+4}" y="${y+3}" style="fill:${c}">${t}</text>`};
+  const hl=(p,dash,c,t)=>{if(p<lo||p>hi)return;g+=`<line x1="0" x2="${W-R}" y1="${Y(p)}" y2="${Y(p)}" stroke="${c}" stroke-dasharray="${dash}" stroke-width="1"/>`;lab(Y(p),t,c)};
+  lab(Y(bars[n-1].c),f(bars[n-1].c),'var(--ink)');
+  if((filter==='all'||filter==='level'||filter==='breakout'))for(const l of r.levels)hl(l.p,'5 4','var(--mut)',l.kind+' '+f(l.p));
+  if(r.fib&&(filter==='fib'||(filter==='all'&&sig.some(x=>x.type==='fib'))))for(const l of r.fib.levels)hl(l.p,'2 3','var(--fib)',(l.r*100).toFixed(0)+'% '+f(l.p));
+  const bw=Math.max(1.5,(W-R)/m*.65);
+  v.forEach((x,k)=>{const i=from+k,up=x.c>=x.o,c=up?'var(--up)':'var(--dn)',top=Y(Math.max(x.o,x.c)),h=Math.max(1,Math.abs(Y(x.o)-Y(x.c)));
+    g+=`<path d="M${X(i)} ${Y(x.h)}V${top}M${X(i)} ${top+h}V${Y(x.l)}" stroke="${c}"/><rect x="${X(i)-bw/2}" y="${top}" width="${bw}" height="${h}" fill="${up?'var(--card)':c}" stroke="${c}"/>`});
+  for(const x of sig)if(x.type!=='level')for(let[a,pa,b,pb]of x.lines){if(b<from)continue;if(a<from){pa+=(pb-pa)*(from-a)/(b-a);a=from}g+=`<line x1="${X(a)}" y1="${Y(pa)}" x2="${X(b)}" y2="${Y(pb)}" stroke="var(--pat)" stroke-width="2"/>`}
+  g+=`<text x="0" y="${H-2}">${esc(v[0].t.slice(5,16))}</text><text x="${W-R}" y="${H-2}" text-anchor="end">${esc(v[v.length-1].t.slice(5,16))}</text><line id="cross" y1="0" y2="${H-14}" stroke="var(--axis)" visibility="hidden"/>`;
+  return`<div class="bd"><svg id="ch" viewBox="0 0 ${W} ${H}" data-from="${from}" data-w="${W}" data-r="${R}" role="img" aria-label="${esc(s)} candlestick chart">${g}</svg><div class="ro" id="ro">Touch the chart for candle prices.</div><div class="key">Hollow candle: up. Filled: down. Blue line: pattern. R/S dashed: resistance and support.</div>${sig.map(x=>`<div class="sg ${x.bias}"><b>${MARK[x.bias]} ${esc(x.name)}</b> <small>${esc(x.status)}</small><br>${esc(x.text)}${x.plan?`<br><span class="num">${x.plan.pending?'Plan if it confirms: ':''}<b>${x.plan.side}</b> · Entry ${f(x.plan.entry)} · Stop ${f(x.plan.sl)} · Target ${f(x.plan.tp)}</span>`:x.late?'<br><small>Price has already moved too far to enter.</small>':''}</div>`).join('')}</div>`;
+}
+function bindChart(s){const svg=$('ch'),r=result(s);if(!svg||!r)return;const f=fmtFor(s);
+  const move=e=>{const box=svg.getBoundingClientRect(),W=+svg.dataset.w,R=+svg.dataset.r,from=+svg.dataset.from,m=r.bars.length-from;
+    const k=Math.max(0,Math.min(m-1,Math.floor((e.clientX-box.left)/box.width*W/((W-R)/m)))),x=r.bars[from+k],c=$('cross'),px=(k+.5)*(W-R)/m;
+    c.setAttribute('x1',px);c.setAttribute('x2',px);c.setAttribute('visibility','visible');$('ro').textContent=`${x.t.slice(5,16)}  O ${f(x.o)}  H ${f(x.h)}  L ${f(x.l)}  C ${f(x.c)}`};
+  svg.addEventListener('pointermove',move);svg.addEventListener('pointerdown',move)}
+function press(box,attr,val){for(const b of box.querySelectorAll(`[${attr}]`))b.setAttribute('aria-pressed',b.getAttribute(attr)===val)}
+$('tf').addEventListener('click',e=>{const t=e.target.dataset.tf;if(t){tf=t;store.set('tf',t);press($('tf'),'data-tf',t);render()}});
+$('filter').addEventListener('click',e=>{const t=e.target.dataset.f;if(t){filter=t;press($('filter'),'data-f',t);render()}});
+$('list').addEventListener('click',e=>{const hd=e.target.closest('.hd');if(hd){open=open===hd.dataset.s?null:hd.dataset.s;render()}});
+async function load(){
+  try{const j=await(await fetch('data.json?'+Date.now())).json();if(j.at===generated)return;generated=j.at;data=j.data;render();
+    $('status').textContent=`Last scan: ${new Date(j.at).toLocaleString([], {weekday:'short',hour:'2-digit',minute:'2-digit'})}${j.errors.length?` · ${j.errors.length} could not be read`:''}. Chart times are New York time.`}
+  catch(e){$('status').textContent='No scan results yet. Run the scan once in GitHub, then tap Refresh.'}}
+$('scan').addEventListener('click',load);
+press($('tf'),'data-tf',tf);render();load();setInterval(load,120000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+</script></body></html>

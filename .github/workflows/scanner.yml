@@ -1,0 +1,32 @@
+name: scanner
+on:
+  schedule:
+    - cron: '7 * * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: scanner
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v5
+      - run: node scan.js
+        env:
+          TD_KEY: ${{ secrets.TD_KEY }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+      - run: |
+          git config user.name scanner
+          git config user.email scanner@users.noreply.github.com
+          git add state.json
+          git diff --cached --quiet || (git commit -m "alert memory" && git push)
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - uses: actions/deploy-pages@v4
