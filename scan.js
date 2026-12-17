@@ -137,7 +137,7 @@ function end4h(t, stock) {
   return day + (Math.floor(h / 4) + 1) * 4 * 36e5;
 }
 async function candles(sym) {
-  const url = 'https://api.twelvedata.com/time_series?interval=1h&outputsize=600&timezone=America/New_York&symbol=' + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(process.env.TD_KEY);
+  const url = 'https://api.twelvedata.com/time_series?interval=1h&outputsize=600&timezone=America/New_York&symbol=' + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(process.env.TD_KEY.trim());
   const j = await (await fetch(url)).json();
   if (!j.values) throw new Error(j.message || 'no data');
   return j.values.map(v => ({t:v.datetime, o:+v.open, h:+v.high, l:+v.low, c:+v.close})).reverse();
@@ -184,7 +184,7 @@ async function main() {
   console.log(`${list.length - errors.length}/${list.length} scanned, ${fresh.length} new alerts`);
   errors.forEach(e => console.log(e));
 
-  const topic = process.env.NTFY_TOPIC;
+  const topic = (process.env.NTFY_TOPIC || '').trim().replace(/^.*ntfy\.sh\//, '');   // accepts a pasted link too
   async function push(title, text) {
     if (!topic) return console.log('No NTFY_TOPIC secret, notification skipped');
     const r = await fetch('https://ntfy.sh/' + encodeURIComponent(topic), {method:'POST', headers:{Title:title, Priority:'high'}, body:text});
