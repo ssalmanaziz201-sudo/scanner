@@ -5,6 +5,24 @@ const STOCKS = ['AAPL','MSFT','NVDA','AMZN','GOOGL','META','TSLA','SPY','QQQ','D
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const WAIT = +(process.env.WAIT_MS ?? 61000);
 
+/* SECRETS: tolerate common paste mistakes (quotes, "apikey=" prefix, stray spaces or newlines) */
+function cleanKey(raw) {
+  let k = String(raw || '').trim().replace(/^["']+|["']+$/g, '');
+  const m = k.match(/(?:apikey|TD_KEY)\s*[=:]\s*["']?([^&\s"']+)/i);
+  if (m) k = m[1];
+  if (/^[A-Za-z0-9]+$/.test(k)) return k;
+  const hex = k.match(/[0-9a-f]{32}/i);   // Twelve Data keys are 32 hex characters
+  return hex ? hex[0] : k.replace(/\s+/g, '');
+}
+const TD_KEY = cleanKey(process.env.TD_KEY);
+// ntfy topic names are letters, digits, - and _ (max 64); anything else makes ntfy answer 404
+function cleanTopic(raw) {
+  const t = String(raw || '').trim().replace(/^["']+|["']+$/g, '').replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop();
+  if (t && !/^[-_A-Za-z0-9]{1,64}$/.test(t))
+    console.log(`NTFY_TOPIC is not a valid ntfy topic name (letters, digits, - and _ only, up to 64 characters; got ${t.length} characters), notifications skipped`);
+  return /^[-_A-Za-z0-9]{1,64}$/.test(t) ? t : '';
+}
+
 /* ENGINE: pattern detection on candles {t,o,h,l,c} */
 function median(a){const s=[...a].sort((x,y)=>x-y);return s[s.length>>1]||0}
 function cleanBars(b){const m=median(b.map(x=>x.h-x.l));return b.filter(x=>x.h-x.l>m*0.12)}
@@ -137,15 +155,20 @@ function end4h(t, stock) {
   return day + (Math.floor(h / 4) + 1) * 4 * 36e5;
 }
 async function candles(sym) {
-  const url = 'https://api.twelvedata.com/time_series?interval=1h&outputsize=600&timezone=America/New_York&symbol=' + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(process.env.TD_KEY.trim());
+  const url = 'https://api.twelvedata.com/time_series?interval=1h&outputsize=600&timezone=America/New_York&symbol=' + encodeURIComponent(sym) + '&apikey=' + encodeURIComponent(TD_KEY);
   const j = await (await fetch(url)).json();
-  if (!j.values) throw new Error(j.message || 'no data');
+  if (!j.values) {
+    const err = new Error(j.message || 'no data');
+    err.auth = j.code === 401 || /apikey/i.test(j.message || '');
+    throw err;
+  }
   return j.values.map(v => ({t:v.datetime, o:+v.open, h:+v.high, l:+v.low, c:+v.close})).reverse();
 }
 function read(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; } }
 
 async function main() {
-  if (!process.env.TD_KEY) throw new Error('Add the TD_KEY secret in the repository settings.');
+  if (!TD_KEY) throw new Error('The TD_KEY secret is missing or empty (or only spaces). Set it in Settings > Secrets and variables > Actions.');
+  console.log(`TD_KEY: ${TD_KEY.length} characters, ${/^[0-9a-f]{32}$/i.test(TD_KEY) ? 'looks like a valid Twelve Data key' : 'does NOT look like a 32-character Twelve Data key'}`);
   const now = nyNow(), d = new Date(now), hour = d.getUTCHours() + d.getUTCMinutes() / 60, weekday = d.getUTCDay() % 6 !== 0;
   const stocksOpen = weekday && hour >= 10.5 && hour <= 18;
   const state = read('state.json', {sent:{}, data:{}});
@@ -153,6 +176,7 @@ async function main() {
   if (process.env.SITE_URL) try { state.data = (await (await fetch(process.env.SITE_URL + 'data.json?' + Date.now())).json()).data || {}; } catch (e) {}
   const list = [...FOREX, ...(stocksOpen || manual || STOCKS.some(s => !state.data[s]) ? STOCKS : [])];
   const fresh = [], errors = [];
+  let fatal = null;
   for (let i = 0; i < list.length; i++) {
     if (i && i % 8 === 0) await sleep(WAIT);   // free data plan: 8 per minute
     const sym = list[i], f = fmtFor(sym);
@@ -179,16 +203,25 @@ async function main() {
         }
       }
       state.data[sym] = entry;
-    } catch (e) { errors.push(sym + ': ' + e.message); }
+    } catch (e) {
+      errors.push(sym + ': ' + e.message);
+      // a rejected key fails every symbol: stop now instead of waiting out the rate limit
+      if (e.auth) { fatal = e.message; break; }
+    }
   }
-  console.log(`${list.length - errors.length}/${list.length} scanned, ${fresh.length} new alerts`);
+  if (!fatal) console.log(`${list.length - errors.length}/${list.length} scanned, ${fresh.length} new alerts`);
   errors.forEach(e => console.log(e));
 
-  const topic = (process.env.NTFY_TOPIC || '').trim().replace(/^.*ntfy\.sh\//, '');   // accepts a pasted link too
+  const topic = cleanTopic(process.env.NTFY_TOPIC);   // accepts a pasted link too
   async function push(title, text) {
-    if (!topic) return console.log('No NTFY_TOPIC secret, notification skipped');
+    if (!topic) return console.log('No valid NTFY_TOPIC secret, notification skipped');
     const r = await fetch('https://ntfy.sh/' + encodeURIComponent(topic), {method:'POST', headers:{Title:title, Priority:'high'}, body:text});
-    if (!r.ok) console.log('Notification failed: ' + r.status);
+    if (!r.ok) console.log('Notification failed: ' + r.status + ' ' + (await r.text().catch(() => '')).slice(0, 200));
+  }
+  if (fatal) {
+    console.log('Twelve Data rejected the API key. Fix the TD_KEY secret (Settings > Secrets and variables > Actions) and re-run. Stopped early.');
+    await push('Scanner failed', 'Twelve Data rejected the API key. Update the TD_KEY secret in the scanner repository.');
+    process.exit(1);
   }
   for (let i = 0; i < fresh.length; i += 8) await push(`${fresh.length} new signal(s)`, fresh.slice(i, i + 8).join('\n\n'));
   if (errors.length === list.length) await push('Scanner failed', errors[0]);
